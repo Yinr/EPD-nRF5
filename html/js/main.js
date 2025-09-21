@@ -478,13 +478,90 @@ function updateDitcherOptions() {
   updateCanvasSize(); // always update image
 }
 
+/**
+ * 通用画布变换函数
+ * @param {Function} transformFn - 变换规则函数，接受 (x, y, width, height) 返回 { newX, newY, newWidth?, newHeight? }
+ */
+function transformCanvas(transformFn) {
+  const ctx = canvas.getContext("2d");
+  const originW = canvas.width;
+  const originH = canvas.height;
+
+  const sourceData = ctx.getImageData(0, 0, originW, originH);
+
+  // 获取新的画布尺寸（如果有调整）
+  const { newWidth = originW, newHeight = originH } = transformFn(-1, -1, originW, originH);
+  const newData = ctx.createImageData(newWidth, newHeight);
+
+  // 调整画布尺寸
+  canvas.width = newWidth;
+  canvas.height = newHeight;
+
+  // 应用变换规则
+  for (let y = 0; y < originH; y++) {
+    for (let x = 0; x < originW; x++) {
+      const originalPos = (y * originW + x) * 4;
+      const { newX, newY } = transformFn(x, y, originW, originH);
+      const newPos = (newY * newWidth + newX) * 4;
+
+      // 复制像素（包括RGBA四个通道）
+      newData.data[newPos] = sourceData.data[originalPos];       // R
+      newData.data[newPos + 1] = sourceData.data[originalPos + 1]; // G
+      newData.data[newPos + 2] = sourceData.data[originalPos + 2]; // B
+      newData.data[newPos + 3] = sourceData.data[originalPos + 3]; // A
+    }
+  }
+
+  textElements.forEach(element => {
+    const { newX, newY } = transformFn(element.x, element.y, originW, originH);
+    element.x = newX;
+    element.y = newY;
+  });
+  lineSegments.forEach(segment => {
+    if (segment.type === 'dot') {
+      const { newX, newY } = transformFn(segment.x, segment.y, originW, originH);
+      segment.x = newX;
+      segment.y = newY;
+    } else {
+      const { newX: newX1, newY: newY1 } = transformFn(segment.x1, segment.y1, originW, originH);
+      const { newX: newX2, newY: newY2 } = transformFn(segment.x2, segment.y2, originW, originH);
+      segment.x1 = newX1;
+      segment.y1 = newY1;
+      segment.x2 = newX2;
+      segment.y2 = newY2;
+    }
+  });
+
+  // 更新画布内容
+  ctx.putImageData(newData, 0, 0);
+}
+
+/**
+ * 水平翻转画布
+ */
+function flipCanvasHorizon() {
+  transformCanvas((x, y, width) => ({
+    newX: width - 1 - x,
+    newY: y
+  }));
+
+  addLog('画布已水平翻转');
+}
+
+/**
+ * 顺时针旋转画布
+ */
 function rotateCanvas() {
-  const currentWidth = canvas.width;
-  const currentHeight = canvas.height;
-  canvas.width = currentHeight;
-  canvas.height = currentWidth;
-  addLog(`画布已旋转: ${currentWidth}x${currentHeight} -> ${canvas.width}x${canvas.height}`);
-  updateImage();
+  const oldWidth = canvas.width;
+  const oldHeight = canvas.height;
+  transformCanvas((x, y, width, height) => ({
+    newX: height - 1 - y,
+    newY: x,
+    newWidth: height,
+    newHeight: width
+  }));
+
+  addLog(`画布已旋转: ${oldWidth}x${oldHeight} -> ${canvas.width}x${canvas.height}`);
 }
 
 function clearCanvas() {
