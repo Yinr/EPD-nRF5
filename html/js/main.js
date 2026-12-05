@@ -588,8 +588,34 @@ function rotateCanvas() {
   ctx.setTransform(1, 0, 0, 1, 0, 0); // Reset transform
 
   paintManager.clearHistory(); // Clear history as canvas size changed
-  paintManager.clearElements(); // Clear stored text positions and line segments
+  // 顺时针 90°：元素坐标跟着转（旧高 - y, x），不再丢弃
+  paintManager.transformElements((x, y) => ({ x: currentHeight - y, y: x }));
   paintManager.saveToHistory(); // Save rotated canvas to history
+}
+
+function flipCanvasHorizon() {
+  const width = canvas.width;
+  const height = canvas.height;
+
+  // Capture current canvas content
+  const imageData = ctx.getImageData(0, 0, width, height);
+
+  // 用临时画布镜像绘制（putImageData 不受变换矩阵影响）
+  const tempCanvas = document.createElement('canvas');
+  tempCanvas.width = width;
+  tempCanvas.height = height;
+  tempCanvas.getContext('2d').putImageData(imageData, 0, 0);
+
+  ctx.save();
+  ctx.translate(width, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(tempCanvas, 0, 0);
+  ctx.restore();
+
+  // 水平翻转：元素 x 镜像，y 不变
+  paintManager.transformElements((x, y) => ({ x: width - x, y: y }));
+  paintManager.saveToHistory();
+  addLog('画布已水平翻转');
 }
 
 function clearCanvas() {

@@ -624,6 +624,31 @@ class PaintManager {
     });
   }
 
+  // 画布旋转/翻转后，让已存的文字与线段坐标跟着变换，而不是丢弃
+  // transformFn(x, y) 返回新坐标；调用方需在改变画布尺寸之前传入旧尺寸
+  transformElements(transformFn) {
+    this.textElements.forEach(item => {
+      const pos = transformFn(item.x, item.y);
+      item.x = pos.x;
+      item.y = pos.y;
+    });
+
+    this.lineSegments.forEach(segment => {
+      if (segment.type === 'dot') {
+        const pos = transformFn(segment.x, segment.y);
+        segment.x = pos.x;
+        segment.y = pos.y;
+      } else {
+        const p1 = transformFn(segment.x1, segment.y1);
+        const p2 = transformFn(segment.x2, segment.y2);
+        segment.x1 = p1.x;
+        segment.y1 = p1.y;
+        segment.x2 = p2.x;
+        segment.y2 = p2.y;
+      }
+    });
+  }
+
   clearElements() {
     this.textElements = [];
     this.lineSegments = [];
