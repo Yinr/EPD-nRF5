@@ -29,8 +29,6 @@
 // #define EPD_CFG_DEFAULT {0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x01, 0x07}
 #endif
 
-static bool s_clock_initialized = false;
-
 static void epd_gui_update(void * p_event_data, uint16_t event_size)
 {
     epd_gui_update_event_t *event = (epd_gui_update_event_t *)p_event_data;
@@ -38,9 +36,18 @@ static void epd_gui_update(void * p_event_data, uint16_t event_size)
 
     EPD_GPIO_Init();
     epd_model_t *epd = epd_init((epd_model_id_t)p_epd->config.model_id);
+    // v18 epd_gui_update@0x1E810/0x1E894: r8 (= gui_data.color) is preset to 1
+    // and the clock path (display_mode == 2) jumps straight to the store at
+    // 0x1E828, skipping the "r8 = model->color" reload at 0x1E822.  The clock
+    // page is therefore always rendered with color == 1: DrawGUI picks
+    // GFX_begin() (0x1AE0C, no colour plane), GFX_drawPixel takes its
+    // gfx->color == NULL branch and maps every non-white foreground -- including
+    // the 0xF800 red used by DrawClock -- to black.  Only the non-clock path
+    // gets the model colour (BWR/BWRY) and can show red.
+    uint16_t gui_color = (p_epd->config.display_mode == MODE_CLOCK) ? BW : epd->color;
     gui_data_t data = {
         .mode            = (display_mode_t)p_epd->config.display_mode,
-        .color           = epd->color,
+        .color           = gui_color,
         .width           = epd->width,
         .height          = epd->height,
         .timestamp       = event->timestamp,
@@ -55,8 +62,35 @@ static void epd_gui_update(void * p_event_data, uint16_t event_size)
     if (err_code == NRF_SUCCESS && dev_name_len > 0)
         data.ssid[dev_name_len] = '\0';
 
-    // For clock mode, use full refresh for the first draw after mode switch, then partial
-    bool use_partial = (data.mode == MODE_CLOCK) && s_clock_initialized;
+    // Calendar page prints the BLE-name tail in brackets; deriving it from the
+    // name itself keeps the display identical to what a scanner sees.
+    {
+        const char *tag = strrchr(data.ssid, '_');
+        if (tag != NULL && strlen(tag + 1) == 4)
+            memcpy(data.mac_tail, tag + 1, 4);
+        else
+            memcpy(data.mac_tail, "----", 4);
+        data.mac_tail[4] = '\0';
+    }
+
+    // v18 epd_gui_update@0x1E7EC:
+    //   r7 = 0 if ts % 3600 == 0
+    //   r7 = 1 if ts % 1800 == 0
+    //   r7 = 2 otherwise (clock mode)
+    // force_update (SET_TIME / boot) always draws with r7 = 0 (full refresh).
+    uint8_t refresh_mode = 0;
+    if (!event->force_update) {
+        if (data.mode == MODE_CLOCK) {
+            if (event->timestamp % 3600 == 0) {
+                refresh_mode = 0;
+            } else if (event->timestamp % 1800 == 0) {
+                refresh_mode = 1;
+            } else {
+                refresh_mode = 2;
+            }
+        }
+    }
+    bool use_partial = (refresh_mode != 0);
 
     // Switch to partial/full refresh when supported by the driver
     if (epd->drv->set_update_mode) {
@@ -64,11 +98,17 @@ static void epd_gui_update(void * p_event_data, uint16_t event_size)
     }
     data.partial_update = use_partial ? 1 : 0;
 
+    // v18 epd_gui_update@0x1E8AC: only a full refresh (r7 == 0) clears both RAM
+    // planes before drawing (clear(epd, 0)); a partial refresh never clears.
+    if (!use_partial && epd->drv->clear) {
+        epd->drv->clear(epd, false);
+    }
+
+    // User decision (W10): keep v18's UI and refresh behavior, but do not
+    // reproduce its absolute-timestamp validity gate.  Draw every update.
     DrawGUI(&data, (buffer_callback)epd->drv->write_image, epd);
     epd->drv->refresh(epd);
     EPD_GPIO_Uninit();
-
-    if (data.mode == MODE_CLOCK && !s_clock_initialized) s_clock_initialized = true;
 
     app_feed_wdt();
 }
@@ -103,10 +143,6 @@ static void epd_update_display_mode(ble_epd_t * p_epd, display_mode_t mode)
     if (p_epd->config.display_mode != mode) {
         p_epd->config.display_mode = mode;
         epd_config_write(&p_epd->config);
-        // Reset clock initialized flag when switching to clock mode
-        if (mode == MODE_CLOCK) {
-            s_clock_initialized = false;
-        }
     }
 }
 
@@ -163,6 +199,8 @@ static void epd_service_on_write(ble_epd_t * p_epd, uint8_t * p_data, uint16_t l
 
       case EPD_CMD_CLEAR:
           epd_update_display_mode(p_epd, MODE_PICTURE);
+          if (p_epd->epd->drv->set_update_mode)
+              p_epd->epd->drv->set_update_mode(p_epd->epd, EPD_UPDATE_FULL);
           p_epd->epd->drv->clear(p_epd->epd, length > 1 ? p_data[1] : true);
           break;
 
@@ -177,6 +215,8 @@ static void epd_service_on_write(ble_epd_t * p_epd, uint8_t * p_data, uint16_t l
 
       case EPD_CMD_REFRESH:
           epd_update_display_mode(p_epd, MODE_PICTURE);
+          if (p_epd->epd->drv->set_update_mode)
+              p_epd->epd->drv->set_update_mode(p_epd->epd, EPD_UPDATE_FULL);
           p_epd->epd->drv->refresh(p_epd->epd);
           break;
 
@@ -185,15 +225,18 @@ static void epd_service_on_write(ble_epd_t * p_epd, uint8_t * p_data, uint16_t l
           break;
 
       case EPD_CMD_SET_TIME: {
-          if (length < 5) return;
+          // v18 SET_TIME wire format: [0x20][timestamp_be32][tz int8][mode uint8]
+          // There is no separate force byte; the firmware always re-draws with force=1.
+          if (length < 7) return;
 
           NRF_LOG_DEBUG("time: %02x %02x %02x %02x\n", p_data[1], p_data[2], p_data[3], p_data[4]);
-          if (length > 5) NRF_LOG_DEBUG("timezone: %d\n", (int8_t)p_data[5]);
+          NRF_LOG_DEBUG("timezone: %d\n", (int8_t)p_data[5]);
 
-          uint32_t timestamp = (p_data[1] << 24) | (p_data[2] << 16) | (p_data[3] << 8) | p_data[4];
-          timestamp += (length > 5 ? (int8_t)p_data[5] : 8) * 60 * 60; // timezone
+          uint32_t timestamp = ((uint32_t)p_data[1] << 24) | ((uint32_t)p_data[2] << 16) |
+                               ((uint32_t)p_data[3] << 8) | p_data[4];
+          timestamp += (int8_t)p_data[5] * 60 * 60; // timezone
           set_timestamp(timestamp);
-          epd_update_display_mode(p_epd, length > 6 ? (display_mode_t)p_data[6] : MODE_CALENDAR);
+          epd_update_display_mode(p_epd, (display_mode_t)p_data[6]);
           ble_epd_on_timer(p_epd, timestamp, true);
       } break;
 
@@ -439,7 +482,8 @@ void ble_epd_on_timer(ble_epd_t * p_epd, uint32_t timestamp, bool force_update)
     if (force_update || 
         (p_epd->config.display_mode == MODE_CALENDAR && timestamp % 86400 == 0) ||
         (p_epd->config.display_mode == MODE_CLOCK && timestamp % 60 == 0)) {
-        epd_gui_update_event_t event = { p_epd, timestamp };
+        epd_gui_update_event_t event = { p_epd, timestamp, force_update };
         app_sched_event_put(&event, sizeof(epd_gui_update_event_t), epd_gui_update);
     }
 }
+
