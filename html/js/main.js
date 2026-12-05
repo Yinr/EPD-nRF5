@@ -600,6 +600,7 @@ function flipCanvasHorizon() {
   // 文字无法用旋转表达镜像，先把它们按各自方向画进像素，再放弃这部分可编辑性
   paintManager.redrawTextElements();
   paintManager.textElements = [];
+  paintManager.selectedTextElement = null; // 选中态已指向被栅格化的元素，清掉引用
 
   // Capture current canvas content
   const imageData = ctx.getImageData(0, 0, width, height);
