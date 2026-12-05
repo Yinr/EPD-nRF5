@@ -588,14 +588,18 @@ function rotateCanvas() {
   ctx.setTransform(1, 0, 0, 1, 0, 0); // Reset transform
 
   paintManager.clearHistory(); // Clear history as canvas size changed
-  // 顺时针 90°：元素坐标跟着转（旧高 - y, x），不再丢弃
-  paintManager.transformElements((x, y) => ({ x: currentHeight - y, y: x }));
+  // 顺时针 90°：元素坐标跟着转（旧高 - y, x），文字方向 +90°
+  paintManager.transformElements((x, y) => ({ x: currentHeight - y, y: x }), 90);
   paintManager.saveToHistory(); // Save rotated canvas to history
 }
 
 function flipCanvasHorizon() {
   const width = canvas.width;
   const height = canvas.height;
+
+  // 文字无法用旋转表达镜像，先把它们按各自方向画进像素，再放弃这部分可编辑性
+  paintManager.redrawTextElements();
+  paintManager.textElements = [];
 
   // Capture current canvas content
   const imageData = ctx.getImageData(0, 0, width, height);
@@ -612,10 +616,10 @@ function flipCanvasHorizon() {
   ctx.drawImage(tempCanvas, 0, 0);
   ctx.restore();
 
-  // 水平翻转：元素 x 镜像，y 不变
+  // 线段仍保留为元素：x 镜像，y 不变
   paintManager.transformElements((x, y) => ({ x: width - x, y: y }));
   paintManager.saveToHistory();
-  addLog('画布已水平翻转');
+  addLog('画布已水平翻转（文字已并入像素）');
 }
 
 function clearCanvas() {

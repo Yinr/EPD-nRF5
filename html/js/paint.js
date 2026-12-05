@@ -483,9 +483,7 @@ class PaintManager {
     } else {
       this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     }
-    this.ctx.font = this.selectedTextElement.font;
-    this.ctx.fillStyle = this.selectedTextElement.color;
-    this.ctx.fillText(this.selectedTextElement.text, this.selectedTextElement.x, this.selectedTextElement.y);
+    this.drawTextElement(this.selectedTextElement);
   }
 
   findTextElementAt(e) {
@@ -509,11 +507,21 @@ class PaintManager {
       const textHeight = fontSize * 1.2; // Approximate height
 
       // Check if click is within text bounds (allowing for some margin)
+      // 90/270 时包围盒宽高互换
       const margin = 5;
-      if (x >= text.x - margin &&
-        x <= text.x + textWidth + margin &&
-        y >= text.y - textHeight + margin &&
-        y <= text.y + margin) {
+      const rot = text.rotation || 0;
+      let x0, x1, y0, y1;
+      if (rot === 90) {
+        x0 = text.x; x1 = text.x + textHeight; y0 = text.y; y1 = text.y + textWidth;
+      } else if (rot === 180) {
+        x0 = text.x - textWidth; x1 = text.x; y0 = text.y; y1 = text.y + textHeight;
+      } else if (rot === 270) {
+        x0 = text.x - textHeight; x1 = text.x; y0 = text.y - textWidth; y1 = text.y;
+      } else {
+        x0 = text.x; x1 = text.x + textWidth; y0 = text.y - textHeight; y1 = text.y;
+      }
+      if (x >= x0 - margin && x <= x1 + margin &&
+        y >= y0 - margin && y <= y1 + margin) {
         return text;
       }
     }
@@ -569,7 +577,8 @@ class PaintManager {
       x: x,
       y: y,
       font: `${fontStyle}${fontSize}px ${fontFamily}`,
-      color: this.brushColor
+      color: this.brushColor,
+      rotation: 0
     };
 
     // Add to our list of text elements
@@ -580,9 +589,7 @@ class PaintManager {
     this.draggingCanvasContext = this.ctx.getImageData(0, 0, this.canvas.width, this.canvas.height);
 
     // Draw text on canvas
-    this.ctx.font = newText.font;
-    this.ctx.fillStyle = newText.color;
-    this.ctx.fillText(newText.text, newText.x, newText.y);
+    this.drawTextElement(newText);
 
     // Save to history after placing text
     this.saveToHistory();
@@ -594,13 +601,20 @@ class PaintManager {
     setCanvasTitle('拖动新添加文字可调整位置');
   }
 
+  // 按元素自身方向绘制文字（显示与发送共用同一套绘制）
+  drawTextElement(item) {
+    this.ctx.save();
+    this.ctx.translate(item.x, item.y);
+    this.ctx.rotate((item.rotation || 0) * Math.PI / 180);
+    this.ctx.font = item.font;
+    this.ctx.fillStyle = item.color;
+    this.ctx.fillText(item.text, 0, 0);
+    this.ctx.restore();
+  }
+
   redrawTextElements() {
     // Redraw all text elements after dithering
-    this.textElements.forEach(item => {
-      this.ctx.font = item.font;
-      this.ctx.fillStyle = item.color;
-      this.ctx.fillText(item.text, item.x, item.y);
-    });
+    this.textElements.forEach(item => this.drawTextElement(item));
   }
 
   redrawLineSegments() {
@@ -625,12 +639,13 @@ class PaintManager {
   }
 
   // 画布旋转/翻转后，让已存的文字与线段坐标跟着变换，而不是丢弃
-  // transformFn(x, y) 返回新坐标；调用方需在改变画布尺寸之前传入旧尺寸
-  transformElements(transformFn) {
+  // transformFn(x, y) 返回新坐标；rotationDelta 用于整画布旋转时同步文字方向
+  transformElements(transformFn, rotationDelta = 0) {
     this.textElements.forEach(item => {
       const pos = transformFn(item.x, item.y);
       item.x = pos.x;
       item.y = pos.y;
+      if (rotationDelta) item.rotation = ((item.rotation || 0) + rotationDelta + 360) % 360;
     });
 
     this.lineSegments.forEach(segment => {
