@@ -248,6 +248,9 @@ void EPD_LED_OFF(void)
 {
     if (EPD_LED_PIN != 0xFF)
         digitalWrite(EPD_LED_PIN, HIGH);
+		digitalWrite(16, HIGH);
+		digitalWrite(17, HIGH);
+		digitalWrite(18, HIGH);
 }
 
 void EPD_LED_Toggle(void)
@@ -325,6 +328,8 @@ extern epd_model_t epd_ssd1619_420_bw;
 extern epd_model_t epd_ssd1677_750_bwr;
 extern epd_model_t epd_ssd1677_750_bw;
 extern epd_model_t epd_jd79668_420;
+extern epd_model_t epd_ssd1619_213_bwr;
+extern epd_model_t epd_ssd1619_213_bw;
 
 static epd_model_t *epd_models[] = {
     &epd_uc8176_420_bw,
@@ -338,14 +343,19 @@ static epd_model_t *epd_models[] = {
     &epd_ssd1677_750_bwr,
     &epd_ssd1677_750_bw,
     &epd_jd79668_420,
+	&epd_ssd1619_213_bwr,
+	&epd_ssd1619_213_bw,
 };
 
 epd_model_t *epd_init(epd_model_id_t id)
 {
+    // NRF_LOG_DEBUG("++RUN_fun   %s\n",__func__);
+    // NRF_LOG_DEBUG("[EPD]:epd_model_id_t get %d\n",id );
     epd_model_t *epd = NULL;
     for (uint8_t i = 0; i < ARRAY_SIZE(epd_models); i++) {
         if (epd_models[i]->id == id) {
             epd = epd_models[i];
+            // NRF_LOG_DEBUG("[EPD]:ok%d %d\n", i, epd_models[i]->id);
         }
     }
     if (epd == NULL) epd = epd_models[0];

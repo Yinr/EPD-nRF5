@@ -52,9 +52,13 @@ typedef enum
     EPD_UC8159_750_LOW_BWR = 9,
     EPD_SSD1677_750_HD_BW = 10,
     EPD_SSD1677_750_HD_BWR = 11,
+	EPD_SSD1619_213_BWR = 12,
+    EPD_SSD1619_213_BW = 13,
 } epd_model_id_t;
 
 struct epd_driver;
+
+typedef enum { EPD_UPDATE_FULL = 0, EPD_UPDATE_PARTIAL = 1 } epd_update_mode_t;
 
 typedef struct
 {
@@ -78,7 +82,8 @@ typedef struct epd_driver
     void (*write_ram)(epd_model_t *epd, uint8_t cfg, uint8_t *data, uint8_t len); /* write data to epd ram */
     void (*refresh)(epd_model_t *epd);              /**< Sends the image buffer in RAM to e-Paper and displays */
     void (*sleep)(epd_model_t *epd);                /**< Enter sleep mode */
-    int8_t (*read_temp)(epd_model_t *epd);               /**< Read temperature from driver chip */
+    int8_t (*read_temp)(epd_model_t *epd);
+    void (*set_update_mode)(epd_model_t *epd, epd_update_mode_t mode);               /**< Read temperature from driver chip */
 } epd_driver_t;
 
 #define LOW             (0x0)

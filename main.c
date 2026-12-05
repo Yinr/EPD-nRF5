@@ -134,11 +134,10 @@ void set_timestamp(uint32_t timestamp)
 // reload the wdt channel
 void app_feed_wdt(void)
 {
-    if (m_timestamp - m_wdt_last_feed_time >= 30) {
-        NRF_LOG_DEBUG("Feed WDT\n");
-        nrf_drv_wdt_channel_feed(m_wdt_channel_id);
-        m_wdt_last_feed_time = m_timestamp;
-    }
+    /* feed unconditionally: m_timestamp stays 0/does not advance when the
+       config page is empty, so the old >=30 s gate could starve the WDT. */
+    nrf_drv_wdt_channel_feed(m_wdt_channel_id);
+    m_wdt_last_feed_time = m_timestamp;
 }
 
 #if defined(S112)
@@ -802,5 +801,6 @@ int main(void)
     {
         app_sched_execute();
         idle_state_handle();
+        epd_service_do_pending(&m_epd);
     }
 }

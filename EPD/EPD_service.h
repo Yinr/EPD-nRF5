@@ -147,6 +147,8 @@ void ble_epd_on_ble_evt(ble_epd_t * p_epd, ble_evt_t * p_ble_evt);
  */
 uint32_t ble_epd_string_send(ble_epd_t * p_epd, uint8_t * p_string, uint16_t length);
 
+void epd_service_do_pending(ble_epd_t * p_epd);
+
 void ble_epd_on_timer(ble_epd_t * p_epd, uint32_t timestamp, bool force_update);
 
 #endif // EPD_BLE_H__

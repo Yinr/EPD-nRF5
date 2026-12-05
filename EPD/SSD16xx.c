@@ -3,7 +3,9 @@
  * https://www.good-display.com/product/214.html
  */
 #include "EPD_driver.h"
+extern void app_feed_wdt(void);
 #include "nrf_log.h"
+static epd_update_mode_t s_update_mode = EPD_UPDATE_FULL;
 
 // Driver command list.
 #define CMD_GDO_CTR 0x01            // Driver Output control
@@ -58,9 +60,53 @@
 #define CMD_DIGITAL_BLOCK_CTRL 0x7E // Set Digital Block Control
 #define CMD_NOP 0x7F                // NOP
 
+#ifndef EPD_PIXEL_OFFSET
+#ifdef EPD_MODEL_2_13_CE
+#define EPD_PIXEL_OFFSET 8     // 2.13 with CE / 2020
+#else
+#define EPD_PIXEL_OFFSET 0   // 2.13 noCE / 2019
+#endif
+#endif
+
+/* Partial-refresh LUT: started from the 2.9 table, then corrected against the
+   waveform vendor 0903 actually loads on this 2.13 panel (dumped 2026-12-05,
+   see archive\vendor_lut_20261205.txt).  Only idx51 and idx54 differed:
+   idx51 0x05 -> 0x03, idx54 0x01 -> 0x00.  Bytes 100..111 (0x03/0x04/0x2C/0x3A/0x3B
+   parameters) were already identical to vendor. */
+static const uint8_t k_lut_partial[112] = {
+    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x15, 0x03, 0x03, 0x00, 0x00, 0x06, 0x06, 0x00, 0x00, 0x00,   /* vendor-corrected: idx51=0x03, idx54=0x00 */
+    0x03, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x15, 0x41, 0xA8, 0x32, 0x50, 0x0F, 0x0C, 0x00, 0x00, 0x00,
+    0x00, 0x00,
+};
+
+static void SSD16xx_WriteLUT(const uint8_t *lut, uint16_t len)
+{
+    const volatile uint8_t *p = lut;
+
+    EPD_WriteCmd(CMD_WRITE_LUT);
+    EPD_WriteData((uint8_t *)lut, (uint8_t)len);
+
+    EPD_Write(CMD_GDV_CTRL, p[len]);
+    EPD_Write(CMD_SDV_CTRL, p[len + 1], p[len + 2], p[len + 3]);
+    EPD_Write(CMD_VCOM_VOLTAGE, p[len + 4]);
+    EPD_Write(CMD_DUMMY_LINE, p[len + 5]);
+    EPD_Write(CMD_GATE_LINE_WIDTH, p[len + 6]);
+}
+
 static void SSD16xx_WaitBusy(uint16_t timeout)
 {
+    app_feed_wdt();
     EPD_WaitBusy(HIGH, timeout);
+    app_feed_wdt();
 }
 
 static void SSD16xx_Update(uint8_t seq)
@@ -75,6 +121,12 @@ int8_t SSD16xx_Read_Temp(epd_model_t *epd)
     SSD16xx_WaitBusy(500);
     EPD_WriteCmd(CMD_TSENSOR_READ);
     return (int8_t)EPD_ReadByte();
+}
+
+static void SSD16xx_Set_Update_Mode(epd_model_t *epd, epd_update_mode_t mode)
+{
+    (void)epd;
+    s_update_mode = mode;
 }
 
 static void _setPartialRamArea(epd_model_t *epd, uint16_t x, uint16_t y, uint16_t w, uint16_t h)
@@ -123,7 +175,7 @@ void SSD16xx_Init(epd_model_t *epd)
     EPD_Write(CMD_BORDER_CTRL, 0x01);
     EPD_Write(CMD_TSENSOR_CTRL, 0x80);
 
-    _setPartialRamArea(epd, 0, 0, epd->width, epd->height);
+    _setPartialRamArea(epd, 0 + EPD_PIXEL_OFFSET, 0, epd->width, epd->height);
 }
 
 static void SSD16xx_Refresh(epd_model_t *epd)
@@ -131,22 +183,25 @@ static void SSD16xx_Refresh(epd_model_t *epd)
     EPD_Write(CMD_DISP_CTRL1, epd->color == BWR ? 0x80 : 0x40, 0x00);
 
     NRF_LOG_DEBUG("[EPD]: refresh begin\n");
-    NRF_LOG_DEBUG("[EPD]: temperature: %d\n", SSD16xx_Read_Temp(epd));
-    SSD16xx_Update(0xF7);
-    SSD16xx_WaitBusy(30000);
+    /* v18 original (and 2.9) do not read the temperature inside Refresh; the
+       0x1B/0xB1/0x20 sequence here only added SPI traffic before 0x22. */
+    if (s_update_mode == EPD_UPDATE_PARTIAL)
+        SSD16xx_WriteLUT(k_lut_partial, 100);   /* partial-refresh LUT, corrected against vendor 0903 measured waveform */
+
+    { uint8_t seq = (s_update_mode == EPD_UPDATE_PARTIAL) ? 0xC7 : 0xF7;
+      SSD16xx_Update(seq); }
+    SSD16xx_WaitBusy(15000);   /* vendor 0903 uses 15000 ticks (~21 s), same as 2.9 */
+    _setPartialRamArea(epd, 0 + EPD_PIXEL_OFFSET, 0, epd->width, epd->height); /* DO NOT REMOVE */
+    SSD16xx_Update(0x83);
     NRF_LOG_DEBUG("[EPD]: refresh end\n");
 
-//    SSD16xx_Dump_LUT();
-
-    _setPartialRamArea(epd, 0, 0, epd->width, epd->height); // DO NOT REMOVE!
-    SSD16xx_Update(0x83);                              // power off
 }
 
 void SSD16xx_Clear(epd_model_t *epd, bool refresh)
 {
     uint32_t ram_bytes = ((epd->width + 7) / 8) * epd->height;
 
-    _setPartialRamArea(epd, 0, 0, epd->width, epd->height);
+    _setPartialRamArea(epd, 0 + EPD_PIXEL_OFFSET, 0, epd->width, epd->height);
 
     EPD_FillRAM(CMD_WRITE_RAM1, 0xFF, ram_bytes);
     EPD_FillRAM(CMD_WRITE_RAM2, 0xFF, ram_bytes);
@@ -163,7 +218,7 @@ void SSD16xx_Write_Image(epd_model_t *epd, uint8_t *black, uint8_t *color, uint1
     if (x + w > epd->width || y + h > epd->height)
         return;
 
-    _setPartialRamArea(epd, x, y, w, h);
+    _setPartialRamArea(epd, x + EPD_PIXEL_OFFSET, y, w, h);
     EPD_WriteCmd(CMD_WRITE_RAM1);
     for (uint16_t i = 0; i < h; i++)
     {
@@ -209,6 +264,7 @@ static epd_driver_t epd_drv_ssd1619 = {
     .write_image = SSD16xx_Write_Image,
     .write_ram = SSD16xx_Write_Ram,
     .refresh = SSD16xx_Refresh,
+    .set_update_mode = SSD16xx_Set_Update_Mode,
     .sleep = SSD16xx_Sleep,
     .read_temp = SSD16xx_Read_Temp,
 };
@@ -258,4 +314,22 @@ const epd_model_t epd_ssd1677_750_bw = {
     .drv = &epd_drv_ssd1677,
     .width = 880,
     .height = 528,
+};
+
+// SSD1619 250x128 Black/White/Red
+const epd_model_t epd_ssd1619_213_bwr = {
+    .id = EPD_SSD1619_213_BWR,
+    .color = BWR,
+    .drv = &epd_drv_ssd1619,
+    .width = 128,
+    .height = 250,
+};
+
+// SSD1619 250x128 Black/White
+const epd_model_t epd_ssd1619_213_bw = {
+    .id = EPD_SSD1619_213_BW,
+    .color = BW,
+    .drv = &epd_drv_ssd1619,
+    .width = 128,
+    .height = 250,
 };

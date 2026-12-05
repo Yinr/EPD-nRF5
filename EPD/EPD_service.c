@@ -22,20 +22,49 @@
 #include "nrf_log.h"
 
 #if defined(S112)
-#define EPD_CFG_52811 {0x14, 0x13, 0x06, 0x05, 0x04, 0x03, 0x02, 0x02, 0xFF, 0x12, 0x07}
-#define EPD_CFG_52810 {0x14, 0x13, 0x12, 0x11, 0x10, 0x0F, 0x0E, 0x02, 0xFF, 0x0D, 0x02}
+//如果没读取到记录的默认配置   epd_config_t
+//      EPD_CFG_52811 {MOSI,  CLK,   CS,   DC,  RST, BUSY,   BS, model_id, Wakeup,  LED,   EN, display_mode_t, week_start}
+#define EPD_CFG_52811 {0x14, 0x13, 0x06, 0x05, 0x04, 0x03, 0x02,     0x0c,   0xFF, 0xff, 0x07}
+// #define EPD_CFG_52811 {0x14, 0x13, 0x06, 0x05, 0x04, 0x03, 0x02,     0x02,   0xFF, 0x12, 0x07}
+#define EPD_CFG_52810 {0x14, 0x13, 0x12, 0x11, 0x10, 0x0F, 0x0E,     0x02, 0xFF, 0x0D, 0x02}
 #else
 #define EPD_CFG_DEFAULT {0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x03, 0x09, 0x03}
 // #define EPD_CFG_DEFAULT {0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x01, 0x07}
 #endif
 
+static volatile bool s_refresh_pending = false;
+static volatile bool s_clear_pending = false;
+static volatile bool s_clear_refresh = true;
+
+void epd_service_do_pending(ble_epd_t * p_epd)
+{
+    if (s_clear_pending) {
+        s_clear_pending = false;
+        if (p_epd->epd && p_epd->epd->drv->clear) {
+            EPD_GPIO_Init();
+            p_epd->epd->drv->clear(p_epd->epd, s_clear_refresh);
+            EPD_GPIO_Uninit();
+        }
+    }
+    if (s_refresh_pending) {
+        s_refresh_pending = false;
+        if (p_epd->epd && p_epd->epd->drv->refresh) {
+            EPD_GPIO_Init();
+            p_epd->epd->drv->refresh(p_epd->epd);
+            EPD_GPIO_Uninit();
+        }
+    }
+}
+
 static void epd_gui_update(void * p_event_data, uint16_t event_size)
 {
+    NRF_LOG_DEBUG("---RUN_fun---   %s\n",__func__);
     epd_gui_update_event_t *event = (epd_gui_update_event_t *)p_event_data;
     ble_epd_t *p_epd = event->p_epd;
 
     EPD_GPIO_Init();
-    epd_model_t *epd = epd_init((epd_model_id_t)p_epd->config.model_id);
+    // NRF_LOG_DEBUG("[EPD]:epd_models test %d\n",p_epd->config.model_id );
+    epd_model_t *epd = epd_init(EPD_SSD1619_213_BWR);   /* TEMP W98 */
     gui_data_t data = {
         .mode            = (display_mode_t)p_epd->config.display_mode,
         .color           = epd->color,
@@ -52,6 +81,23 @@ static void epd_gui_update(void * p_event_data, uint16_t event_size)
     if (err_code == NRF_SUCCESS && dev_name_len > 0)
         data.ssid[dev_name_len] = '\0';
 
+    uint8_t refresh_mode = 0;
+    if (data.mode == MODE_CLOCK) {
+        if (event->timestamp % 3600 == 0) refresh_mode = 0;
+        else if (event->timestamp % 1800 == 0) refresh_mode = 1;
+        else refresh_mode = 2;
+    }
+    bool use_partial = (refresh_mode != 0);
+    if (epd->drv->set_update_mode)
+        epd->drv->set_update_mode(epd, use_partial ? EPD_UPDATE_PARTIAL : EPD_UPDATE_FULL);
+    data.partial_update = use_partial ? 1 : 0;
+    if (!use_partial && epd->drv->clear) epd->drv->clear(epd, false);
+
+    {
+        uint32_t da = NRF_FICR->DEVICEADDR[0];
+        snprintf(data.mac_tail, sizeof(data.mac_tail), "%02X%02X",
+                 (unsigned)((da >> 8) & 0xFF), (unsigned)(da & 0xFF));
+    }
     DrawGUI(&data, (buffer_callback)epd->drv->write_image, epd);
     epd->drv->refresh(epd);
     EPD_GPIO_Uninit();
@@ -108,9 +154,17 @@ static void epd_send_mtu(ble_epd_t * p_epd)
 
 static void epd_service_on_write(ble_epd_t * p_epd, uint8_t * p_data, uint16_t length)
 {
+    NRF_LOG_DEBUG("++RUN_fun   %s\n",__func__);
     NRF_LOG_DEBUG("[EPD]: on_write LEN=%d\n", length);
     NRF_LOG_HEXDUMP_DEBUG(p_data, length);
     if (p_data == NULL || length <= 0) return;
+
+    
+        if (!p_epd->epd) {
+            epd_model_id_t mid = (epd_model_id_t)p_epd->config.model_id;
+            if (mid > EPD_SSD1619_213_BW) mid = EPD_SSD1619_213_BWR; /* erased config (0xFF) -> panel default */
+            p_epd->epd = epd_init(mid);
+        }
 
     switch (p_data[0])
     {
@@ -132,8 +186,8 @@ static void epd_service_on_write(ble_epd_t * p_epd, uint8_t * p_data, uint16_t l
           EPD_GPIO_Load(&p_epd->config);
           EPD_GPIO_Init();
           break;
-
       case EPD_CMD_INIT:
+          NRF_LOG_DEBUG("EPD_CMD_INIT");
           p_epd->epd = epd_init((epd_model_id_t)(length > 1 ? p_data[1] : p_epd->config.model_id));
           if (p_epd->epd->id != p_epd->config.model_id) {
               p_epd->config.model_id = p_epd->epd->id;
@@ -144,6 +198,9 @@ static void epd_service_on_write(ble_epd_t * p_epd, uint8_t * p_data, uint16_t l
           break;
 
       case EPD_CMD_CLEAR:
+            EPD_GPIO_Init();
+            if (p_epd->epd->drv->set_update_mode)
+                p_epd->epd->drv->set_update_mode(p_epd->epd, EPD_UPDATE_FULL); /* image/clear/refresh path: never use partial waveform */
           epd_update_display_mode(p_epd, MODE_PICTURE);
           p_epd->epd->drv->clear(p_epd->epd, length > 1 ? p_data[1] : true);
           break;
@@ -158,8 +215,11 @@ static void epd_service_on_write(ble_epd_t * p_epd, uint8_t * p_data, uint16_t l
           break;
 
       case EPD_CMD_REFRESH:
+            EPD_GPIO_Init();
+            if (p_epd->epd->drv->set_update_mode)
+                p_epd->epd->drv->set_update_mode(p_epd->epd, EPD_UPDATE_FULL); /* image/clear/refresh path: never use partial waveform */
           epd_update_display_mode(p_epd, MODE_PICTURE);
-          p_epd->epd->drv->refresh(p_epd->epd);
+          s_refresh_pending = true;
           break;
 
       case EPD_CMD_SLEEP:
@@ -189,6 +249,7 @@ static void epd_service_on_write(ble_epd_t * p_epd, uint8_t * p_data, uint16_t l
 
       case EPD_CMD_WRITE_IMAGE: // MSB=0000: ram begin, LSB=1111: black
           if (length < 3) return;
+          EPD_GPIO_Init();   /* WRITE_IMAGE runs after the GUI path de-inits the SPI pins */
           p_epd->epd->drv->write_ram(p_epd->epd, p_data[1], &p_data[2], length - 2);
           break;
 
@@ -354,6 +415,7 @@ void ble_epd_sleep_prepare(ble_epd_t * p_epd)
 
 uint32_t ble_epd_init(ble_epd_t * p_epd)
 {
+    // NRF_LOG_DEBUG("++RUN_fun   %s\n",__func__);
     if (p_epd == NULL) return NRF_ERROR_NULL;
 
     // Initialize the service structure.
